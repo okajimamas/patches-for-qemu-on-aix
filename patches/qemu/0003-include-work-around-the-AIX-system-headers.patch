@@ -1,0 +1,153 @@
+From a30fd2427b54b2c7ad5858cdd639e3b90c560976 Mon Sep 17 00:00:00 2001
+From: qemu-aix <qemu-aix@localhost>
+Date: Fri, 25 Dec 2026 11:13:03 -0600
+Subject: [PATCH 3/9] include: work around the AIX system headers
+
+Hide the struct ip and the short macro names that the AIX headers define,
+and add what they lack: timersub(), PF_LOCAL and MSG_DONTWAIT. The C
+library has no daemon() either.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ include/aix/netinet/tcp.h | 19 ++++++++++++++++++
+ include/aix/qemu-aix.h    | 41 +++++++++++++++++++++++++++++++++++++++
+ include/qemu/osdep.h      |  4 ++++
+ util/oslib-posix.c        | 32 ++++++++++++++++++++++++++++++
+ 4 files changed, 96 insertions(+)
+ create mode 100644 include/aix/netinet/tcp.h
+ create mode 100644 include/aix/qemu-aix.h
+
+diff --git a/include/aix/netinet/tcp.h b/include/aix/netinet/tcp.h
+new file mode 100644
+index 0000000..38baaeb
+--- /dev/null
++++ b/include/aix/netinet/tcp.h
+@@ -0,0 +1,19 @@
++/*
++ * The <netinet/tcp.h> of AIX includes <netinet/ip.h>, whose struct ip and
++ * field macros clash with QEMU's own definitions.  Hide them.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef QEMU_AIX_NETINET_TCP_H
++#define QEMU_AIX_NETINET_TCP_H
++
++#define ip aix_system_ip
++#include_next <netinet/tcp.h>
++#undef ip
++#undef ip_v
++#undef ip_hl
++#undef ip_vhl
++#undef ip_tos
++#undef ip_len
++
++#endif
+diff --git a/include/aix/qemu-aix.h b/include/aix/qemu-aix.h
+new file mode 100644
+index 0000000..13fff49
+--- /dev/null
++++ b/include/aix/qemu-aix.h
+@@ -0,0 +1,41 @@
++/*
++ * Fixes for the AIX system headers, included at the end of qemu/osdep.h's
++ * list of system headers.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef QEMU_AIX_H
++#define QEMU_AIX_H
++
++/* Include these first, so that nothing brings the macros back later. */
++#include <sys/param.h>
++#include <sys/machine.h>
++#include <sys/socket.h>
++#include <sys/time.h>
++
++#undef hz
++#undef CR_LT
++#undef CR_GT
++#undef CR_EQ
++#undef CR_SO
++
++#ifndef PF_LOCAL
++#define PF_LOCAL PF_UNIX
++#endif
++#ifndef MSG_DONTWAIT
++#define MSG_DONTWAIT MSG_NONBLOCK
++#endif
++
++#ifndef timersub
++#define timersub(a, b, res)                             \
++    do {                                                \
++        (res)->tv_sec = (a)->tv_sec - (b)->tv_sec;      \
++        (res)->tv_usec = (a)->tv_usec - (b)->tv_usec;   \
++        if ((res)->tv_usec < 0) {                       \
++            (res)->tv_sec--;                            \
++            (res)->tv_usec += 1000000;                  \
++        }                                               \
++    } while (0)
++#endif
++
++#endif
+diff --git a/include/qemu/osdep.h b/include/qemu/osdep.h
+index b27d159..80baef0 100644
+--- a/include/qemu/osdep.h
++++ b/include/qemu/osdep.h
+@@ -140,6 +140,10 @@ QEMU_EXTERN_C int daemon(int, int);
+ #undef ELF_DATA
+ #undef ELF_ARCH
+ 
++#ifdef _AIX
++#include "qemu-aix.h"
++#endif
++
+ /*
+  * Avoid conflict with Solaris FSCALE definition from <sys/param.h> header,
+  * but we might as well do this unconditionally.
+diff --git a/util/oslib-posix.c b/util/oslib-posix.c
+index dc001da..ee449db 100644
+--- a/util/oslib-posix.c
++++ b/util/oslib-posix.c
+@@ -129,7 +129,39 @@ int qemu_kill_thread(int tid, int sig)
+ 
+ int qemu_daemon(int nochdir, int noclose)
+ {
++#ifdef _AIX
++    /* No daemon() in the C library. */
++    pid_t pid = fork();
++
++    if (pid < 0) {
++        return -1;
++    }
++    if (pid > 0) {
++        _exit(0);
++    }
++    if (setsid() < 0) {
++        return -1;
++    }
++    if (!nochdir && chdir("/") < 0) {
++        return -1;
++    }
++    if (!noclose) {
++        int fd = open("/dev/null", O_RDWR);
++
++        if (fd < 0) {
++            return -1;
++        }
++        dup2(fd, STDIN_FILENO);
++        dup2(fd, STDOUT_FILENO);
++        dup2(fd, STDERR_FILENO);
++        if (fd > STDERR_FILENO) {
++            close(fd);
++        }
++    }
++    return 0;
++#else
+     return daemon(nochdir, noclose);
++#endif
+ }
+ 
+ bool qemu_write_pidfile(const char *path, Error **errp)
+-- 
+2.51.2
+

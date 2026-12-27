@@ -1,0 +1,75 @@
+From 5e0a6db47d872fa260f4802c83bb22de383a00be Mon Sep 17 00:00:00 2001
+From: qemu-aix <qemu-aix@localhost>
+Date: Fri, 25 Dec 2026 14:21:34 -0600
+Subject: [PATCH 8/9] tcg/ppc64: do not use LQ and STQ for misaligned addresses
+
+With AVX, x86 guests ask for 16-byte atomicity if aligned.  With several
+vCPU threads every misaligned access then went through LQ or STQ, which
+made AES-GCM in the guest about five times slower.  Test the address at
+run time and use two doubleword accesses if it is misaligned, similar to
+the aarch64 backend.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ tcg/ppc64/tcg-target.c.inc | 31 ++++++++++++++++++++++++++++---
+ 1 file changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/tcg/ppc64/tcg-target.c.inc b/tcg/ppc64/tcg-target.c.inc
+index 02b0ed8..152ddb6 100644
+--- a/tcg/ppc64/tcg-target.c.inc
++++ b/tcg/ppc64/tcg-target.c.inc
+@@ -2443,8 +2443,9 @@ static void tcg_out_qemu_ldst_i128(TCGContext *s, TCGReg datalo, TCGReg datahi,
+                                    TCGReg addr_reg, MemOpIdx oi, bool is_ld)
+ {
+     TCGLabelQemuLdst *ldst;
++    TCGLabel *label = NULL;
+     HostAddress h;
+-    bool need_bswap;
++    bool need_bswap, use_pair;
+     uint32_t insn;
+     TCGReg index;
+ 
+@@ -2458,14 +2459,38 @@ static void tcg_out_qemu_ldst_i128(TCGContext *s, TCGReg datalo, TCGReg datahi,
+     }
+     need_bswap = get_memop(oi) & MO_BSWAP;
+ 
+-    if (h.aa.atom == MO_128) {
++    use_pair = h.aa.atom != MO_128;
++
++    if (!use_pair) {
++        /*
++         * LQ and STQ are very slow for misaligned addresses, which do not
++         * require 16-byte atomicity.  Unless the alignment has already been
++         * checked, use a pair of accesses for those.
++         */
++        int a_mask = 16 - (1 << h.aa.align);
++
++        if (a_mask > 0) {
++            label = gen_new_label();
++            tcg_out32(s, ANDI | SAI(index, TCG_REG_R0, a_mask));
++            tcg_out_bc_lab(s, TCG_COND_NE, label);
++            use_pair = true;
++        }
++
+         tcg_debug_assert(!need_bswap);
+         tcg_debug_assert(datalo & 1);
+         tcg_debug_assert(datahi == datalo - 1);
+         tcg_debug_assert(!is_ld || datahi != index);
+         insn = is_ld ? LQ : STQ;
+         tcg_out32(s, insn | TAI(datahi, index, 0));
+-    } else {
++
++        if (use_pair) {
++            /* Branch across the two insns of the pair. */
++            tcg_out32(s, B | 12);
++            tcg_out_label(s, label);
++        }
++    }
++
++    if (use_pair) {
+         TCGReg d1, d2;
+ 
+         if (HOST_BIG_ENDIAN ^ need_bswap) {
+-- 
+2.51.2
+

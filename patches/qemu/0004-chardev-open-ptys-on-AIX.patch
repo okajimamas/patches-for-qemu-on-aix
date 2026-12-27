@@ -1,0 +1,99 @@
+From 482794be2899f8458b5f38ea94be093a06165ed7 Mon Sep 17 00:00:00 2001
+From: qemu-aix <qemu-aix@localhost>
+Date: Fri, 25 Dec 2026 11:16:48 -0600
+Subject: [PATCH 4/9] chardev: open ptys on AIX
+
+AIX has no openpty(); /dev/ptc hands out new pseudo-terminals.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ chardev/char-pty.c        | 42 +++++++++++++++++++++++++++++++++++++++
+ include/aix/netinet/tcp.h |  6 ++++++
+ tests/qtest/rtc-test.c    |  2 +-
+ 3 files changed, 49 insertions(+), 1 deletion(-)
+
+diff --git a/chardev/char-pty.c b/chardev/char-pty.c
+index 6126076..82d5044 100644
+--- a/chardev/char-pty.c
++++ b/chardev/char-pty.c
+@@ -304,6 +304,48 @@ static void cfmakeraw (struct termios *termios_p)
+ }
+ #endif
+ 
++#ifdef _AIX
++#include <sys/ioctl.h>
++
++/* AIX has no openpty(). /dev/ptc hands out a new pseudo-terminal. */
++static int openpty(int *amaster, int *aslave, char *name,
++                   struct termios *termp, struct winsize *winp)
++{
++    const char *slave;
++    int mfd, sfd;
++
++    mfd = open("/dev/ptc", O_RDWR | O_NOCTTY);
++    if (mfd < 0) {
++        return -1;
++    }
++    slave = ttyname(mfd);
++    if (!slave) {
++        close(mfd);
++        return -1;
++    }
++    sfd = open(slave, O_RDWR | O_NOCTTY);
++    if (sfd < 0) {
++        int saved_errno = errno;
++
++        close(mfd);
++        errno = saved_errno;
++        return -1;
++    }
++    if (termp) {
++        tcsetattr(sfd, TCSAFLUSH, termp);
++    }
++    if (winp) {
++        ioctl(sfd, TIOCSWINSZ, winp);
++    }
++    *amaster = mfd;
++    *aslave = sfd;
++    return 0;
++}
++
++/* ptsname() only knows masters from /dev/ptmx. */
++#define ptsname(fd) ttyname(fd)
++#endif
++
+ /* like openpty() but also makes it raw; return master fd */
+ static int qemu_openpty_raw(int *aslave, char **pty_name)
+ {
+diff --git a/include/aix/netinet/tcp.h b/include/aix/netinet/tcp.h
+index 38baaeb..bbeb6be 100644
+--- a/include/aix/netinet/tcp.h
++++ b/include/aix/netinet/tcp.h
+@@ -15,5 +15,11 @@
+ #undef ip_vhl
+ #undef ip_tos
+ #undef ip_len
++/* Fields of struct tcphdr, defined through the ones above. */
++#undef th_off
++#undef th_x2
++#undef th_xoff
++#undef th_flags
++#undef th_win
+ 
+ #endif
+diff --git a/tests/qtest/rtc-test.c b/tests/qtest/rtc-test.c
+index b320a91..2f4635b 100644
+--- a/tests/qtest/rtc-test.c
++++ b/tests/qtest/rtc-test.c
+@@ -111,7 +111,7 @@ static void cmos_get_date_time(struct tm *date)
+     date->tm_mday = mday;
+     date->tm_mon = mon - 1;
+     date->tm_year = base_year + year - 1900;
+-#if !defined(__sun__) && !defined(_WIN32)
++#if !defined(__sun__) && !defined(_WIN32) && !defined(_AIX)
+     date->tm_gmtoff = 0;
+ #endif
+ 
+-- 
+2.51.2
+

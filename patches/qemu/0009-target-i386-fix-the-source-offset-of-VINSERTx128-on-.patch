@@ -1,0 +1,33 @@
+From ee8384db3b1036a7852d5d37f339c740113808e7 Mon Sep 17 00:00:00 2001
+From: qemu-aix <qemu-aix@localhost>
+Date: Fri, 25 Dec 2026 17:34:13 -0600
+Subject: [PATCH 9/9] target/i386: fix the source offset of VINSERTx128 on
+ big-endian hosts
+
+The offset of a 128-bit operand already points to its lowest lane.
+Adding offsetof(YMMReg, YMM_X(0)) is a no-op on little-endian hosts, but
+on big-endian hosts it moves 16 bytes past the register.  The self-tests
+of the Linux kernel for sha1-avx2, poly1305-simd, nhpoly1305-avx2,
+camellia-aesni-avx2 and serpent-avx2 failed because of that.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ target/i386/tcg/emit.c.inc | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/target/i386/tcg/emit.c.inc b/target/i386/tcg/emit.c.inc
+index 49d3322..5fbb828 100644
+--- a/target/i386/tcg/emit.c.inc
++++ b/target/i386/tcg/emit.c.inc
+@@ -4723,7 +4723,7 @@ static void gen_VINSERTx128(DisasContext *s, X86DecodedInsn *decode)
+     int mask = decode->immediate & 1;
+     tcg_gen_gvec_mov(MO_64,
+                      decode->op[0].offset + offsetof(YMMReg, YMM_X(mask)),
+-                     decode->op[2].offset + offsetof(YMMReg, YMM_X(0)), 16, 16);
++                     vector_elem_offset(&decode->op[2], MO_128, 0), 16, 16);
+     tcg_gen_gvec_mov(MO_64,
+                      decode->op[0].offset + offsetof(YMMReg, YMM_X(!mask)),
+                      decode->op[1].offset + offsetof(YMMReg, YMM_X(!mask)), 16, 16);
+-- 
+2.51.2
+

@@ -1,0 +1,60 @@
+From 68416d9cea66b0f04ac92dfa9d49ce47453c7ec0 Mon Sep 17 00:00:00 2001
+From: qemu-aix <qemu-aix@localhost>
+Date: Fri, 25 Dec 2026 13:21:39 -0600
+Subject: [PATCH 7/9] host/include/ppc64: add clmul acceleration
+
+Use vpmsumd from Power v2.07, as x86 and Arm hosts already do with their
+instructions. The generic code loops over all 64 bits.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ host/include/ppc64/host/crypto/clmul.h | 37 ++++++++++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+ create mode 100644 host/include/ppc64/host/crypto/clmul.h
+
+diff --git a/host/include/ppc64/host/crypto/clmul.h b/host/include/ppc64/host/crypto/clmul.h
+new file mode 100644
+index 0000000..ed30e1e
+--- /dev/null
++++ b/host/include/ppc64/host/crypto/clmul.h
+@@ -0,0 +1,37 @@
++/*
++ * Power v2.07 specific clmul acceleration.
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#ifndef PPC_HOST_CRYPTO_CLMUL_H
++#define PPC_HOST_CRYPTO_CLMUL_H
++
++#if defined(__ALTIVEC__) && defined(__VSX__)
++#include "host/cpuinfo.h"
++
++#ifdef __CRYPTO__
++# define HAVE_CLMUL_ACCEL  true
++#else
++# define HAVE_CLMUL_ACCEL  likely(cpuinfo & CPUINFO_CRYPTO)
++#endif
++#define ATTR_CLMUL_ACCEL
++
++static inline Int128 clmul_64_accel(uint64_t n, uint64_t m)
++{
++    typedef unsigned long long v2du __attribute__((vector_size(16)));
++    union { v2du v; Int128 s; } u;
++    v2du a = { n, 0 }, b = { m, 0 };
++
++    /*
++     * vpmsumd xors the products of the two doubleword pairs; one pair is
++     * zero, so it does not matter which one the host's element 0 is.
++     */
++    asm("vpmsumd %0, %1, %2" : "=v"(u.v) : "v"(a), "v"(b));
++    return u.s;
++}
++#else
++/* Without VSX, there is no cheap way into the vector registers. */
++#include "host/include/generic/host/crypto/clmul.h"
++#endif
++
++#endif /* PPC_HOST_CRYPTO_CLMUL_H */
+-- 
+2.51.2
+

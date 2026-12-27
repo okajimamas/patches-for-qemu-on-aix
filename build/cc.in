@@ -1,0 +1,10 @@
+#!/usr/bin/ksh
+# Clang for AIX. When it links, our search path for libraries comes last, so that it
+# wins over the one that meson adds.
+C="@LLVM@/bin/clang --target=powerpc64-ibm-aix7.3.0.0 -m64"
+for a in "$@"; do
+  case "$a" in
+    -c|-E|-S|-M|-MM|--version|-v|-dump*|-print-*|--print-*|-dM|-fsyntax-only) exec $C "$@" ;;
+  esac
+done
+exec $C "$@" -Wl,-blibpath:@RUNPATH@

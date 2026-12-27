@@ -1,0 +1,169 @@
+From 699122fc054613735073c57518d46614f7b6a3f9 Mon Sep 17 00:00:00 2001
+From: qemu-aix <qemu-aix@localhost>
+Date: Fri, 25 Dec 2026 11:02:53 -0600
+Subject: [PATCH 1/9] aix: first steps for an AIX host
+
+Recognise the host, detect the CPU features and cache lines through
+_system_configuration, select the AIX calling convention in tcg/ppc64
+and avoid MAP_FIXED over an existing mapping.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ configure                  |  2 ++
+ meson.build                |  5 ++++-
+ tcg/ppc64/tcg-target.c.inc |  2 +-
+ util/cacheflush.c          | 13 +++++++++++++
+ util/cpuinfo-ppc.c         | 34 ++++++++++++++++++++++++++++++++++
+ util/mmap-alloc.c          | 11 +++++++++++
+ 6 files changed, 65 insertions(+), 2 deletions(-)
+
+diff --git a/configure b/configure
+index 745899b..9acb283 100755
+--- a/configure
++++ b/configure
+@@ -358,6 +358,8 @@ elif check_define EMSCRIPTEN ; then
+   cross_compile="yes"
+ elif check_define __GNU__; then
+   host_os=gnu
++elif check_define _AIX ; then
++  host_os=aix
+ else
+   # This is a fatal error, but don't report it yet, because we
+   # might be going to just print the --help text, or it might
+diff --git a/meson.build b/meson.build
+index 35e10d8..6db2717 100644
+--- a/meson.build
++++ b/meson.build
+@@ -54,7 +54,7 @@ genh = []
+ qapi_trace_events = []
+ 
+ bsd_oses = ['gnu/kfreebsd', 'freebsd', 'netbsd', 'openbsd', 'dragonfly', 'darwin']
+-supported_oses = ['windows', 'freebsd', 'netbsd', 'openbsd', 'darwin', 'sunos', 'linux', 'emscripten']
++supported_oses = ['windows', 'freebsd', 'netbsd', 'openbsd', 'darwin', 'sunos', 'linux', 'emscripten', 'aix']
+ supported_cpus = ['ppc64', 's390x', 'riscv64', 'x86_64',
+   'aarch64', 'loongarch64', 'sparc64', 'wasm64']
+ 
+@@ -375,6 +375,9 @@ elif host_os == 'sunos'
+   qemu_common_flags += '-D_XOPEN_SOURCE=600'
+   # needed for TIOCWIN* defines in termios.h
+   qemu_common_flags += '-D__EXTENSIONS__'
++elif host_os == 'aix'
++  # _ALL_SOURCE is needed for anything outside POSIX in the system headers
++  qemu_common_flags += ['-D_ALL_SOURCE', '-D_THREAD_SAFE']
+ elif host_os == 'haiku'
+   qemu_common_flags += ['-DB_USE_POSITIVE_POSIX_ERRORS', '-D_BSD_SOURCE', '-fPIC']
+ elif host_os == 'windows'
+diff --git a/tcg/ppc64/tcg-target.c.inc b/tcg/ppc64/tcg-target.c.inc
+index 99f4469..02b0ed8 100644
+--- a/tcg/ppc64/tcg-target.c.inc
++++ b/tcg/ppc64/tcg-target.c.inc
+@@ -31,7 +31,7 @@
+  */
+ #ifdef _CALL_AIX
+     /* ok */
+-#elif defined(_CALL_ELF) && _CALL_ELF == 1
++#elif defined(_AIX) || (defined(_CALL_ELF) && _CALL_ELF == 1)
+ #  define _CALL_AIX
+ #elif defined(_CALL_ELF) && _CALL_ELF == 2
+     /* ok */
+diff --git a/util/cacheflush.c b/util/cacheflush.c
+index a44fb13..fd56b72 100644
+--- a/util/cacheflush.c
++++ b/util/cacheflush.c
+@@ -167,6 +167,19 @@ static void arch_cache_info(int *isize, int *dsize)
+     have_coherent_icache = qemu_getauxval(AT_HWCAP) & PPC_FEATURE_ICACHE_SNOOP;
+ }
+ 
++#elif defined(_ARCH_PPC64) && defined(_AIX)
++# include <sys/systemcfg.h>
++
++static void arch_cache_info(int *isize, int *dsize)
++{
++    if (*isize == 0) {
++        *isize = _system_configuration.icache_line;
++    }
++    if (*dsize == 0) {
++        *dsize = _system_configuration.dcache_line;
++    }
++}
++
+ #else
+ static void arch_cache_info(int *isize, int *dsize) { }
+ #endif /* arch_cache_info */
+diff --git a/util/cpuinfo-ppc.c b/util/cpuinfo-ppc.c
+index 4d3d3aa..9df68d5 100644
+--- a/util/cpuinfo-ppc.c
++++ b/util/cpuinfo-ppc.c
+@@ -23,6 +23,10 @@
+ # define PPC_FEATURE2_VEC_CRYPTO  PPC_FEATURE2_HAS_VEC_CRYPTO
+ #endif
+ 
++#ifdef _AIX
++# include <sys/systemcfg.h>
++#endif
++
+ unsigned cpuinfo;
+ 
+ /* Called both as constructor and (possibly) via other constructors. */
+@@ -69,6 +73,36 @@ unsigned __attribute__((constructor)) cpuinfo_init(void)
+             }
+         }
+     }
++#elif defined(_AIX)
++    /*
++     * _system_configuration.implementation has one bit per processor
++     * generation, and later generations have higher bits.  Partitions in a
++     * compatibility mode report the older generation.
++     */
++    int impl = _system_configuration.implementation;
++
++    if (impl >= POWER_7) {
++        info |= CPUINFO_V2_06 | CPUINFO_ISEL;
++    }
++    if (impl >= POWER_8) {
++        info |= CPUINFO_V2_07;
++    }
++    if (impl >= POWER_9) {
++        info |= CPUINFO_V3_0;
++    }
++    if (impl >= POWER_10) {
++        info |= CPUINFO_V3_1;
++    }
++    /* vmx_version: 0 is none, 1 is AltiVec, 2 and above include VSX. */
++    if (_system_configuration.vmx_version >= 1) {
++        info |= CPUINFO_ALTIVEC;
++        if (_system_configuration.vmx_version >= 2) {
++            info |= CPUINFO_VSX;
++            if (impl >= POWER_8) {
++                info |= CPUINFO_CRYPTO;
++            }
++        }
++    }
+ #endif
+ 
+     cpuinfo = info;
+diff --git a/util/mmap-alloc.c b/util/mmap-alloc.c
+index ed14f9c..cc16d28 100644
+--- a/util/mmap-alloc.c
++++ b/util/mmap-alloc.c
+@@ -197,6 +197,17 @@ static void *mmap_activate(void *ptr, size_t size, int fd,
+         return MAP_FAILED;
+     }
+ 
++#ifdef _AIX
++    /*
++     * MAP_FIXED fails on AIX when the range is already mapped, unless the
++     * process runs with XPG_SUS_ENV=ON.  The reservation is anonymous memory
++     * already, so opening it up is all that private anonymous memory needs.
++     */
++    if (fd == -1 && !shared) {
++        return mprotect(ptr, size, prot) == 0 ? ptr : MAP_FAILED;
++    }
++#endif
++
+     flags |= fd == -1 ? MAP_ANONYMOUS : 0;
+     flags |= shared ? MAP_SHARED : MAP_PRIVATE;
+     flags |= noreserve ? MAP_NORESERVE : 0;
+-- 
+2.51.2
+

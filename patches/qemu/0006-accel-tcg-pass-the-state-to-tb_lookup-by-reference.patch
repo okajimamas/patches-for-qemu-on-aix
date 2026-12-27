@@ -1,0 +1,101 @@
+From f3818266e79e1120e554735fa8a0a1cc7e08f6c2 Mon Sep 17 00:00:00 2001
+From: qemu-aix <qemu-aix@localhost>
+Date: Fri, 25 Dec 2026 13:21:39 -0600
+Subject: [PATCH 6/9] accel/tcg: pass the state to tb_lookup() by reference
+
+The by-value argument was copied with a 16-byte vector load right after
+its fields had been stored one by one. The host cannot forward several
+small stores to one larger load, so every indirect jump stalled there.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ accel/tcg/cpu-exec.c | 27 ++++++++++++++-------------
+ 1 file changed, 14 insertions(+), 13 deletions(-)
+
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index 4497701..a67fa15 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -227,33 +227,34 @@ static TranslationBlock *tb_htable_lookup(CPUState *cpu, TCGTBCPUState s)
+  *
+  * Returns: an existing translation block or NULL.
+  */
+-static inline TranslationBlock *tb_lookup(CPUState *cpu, TCGTBCPUState s)
++static inline TranslationBlock *tb_lookup(CPUState *cpu,
++                                          const TCGTBCPUState *s)
+ {
+     TranslationBlock *tb;
+     CPUJumpCache *jc;
+     uint32_t hash;
+ 
+     /* we should never be trying to look up an INVALID tb */
+-    tcg_debug_assert(!(s.cflags & CF_INVALID));
++    tcg_debug_assert(!(s->cflags & CF_INVALID));
+ 
+-    hash = tb_jmp_cache_hash_func(s.pc);
++    hash = tb_jmp_cache_hash_func(s->pc);
+     jc = cpu->tb_jmp_cache;
+ 
+     tb = qatomic_read(&jc->array[hash].tb);
+     if (likely(tb &&
+-               jc->array[hash].pc == s.pc &&
+-               tb->cs_base == s.cs_base &&
+-               tb->flags == s.flags &&
+-               tb_cflags(tb) == s.cflags)) {
++               jc->array[hash].pc == s->pc &&
++               tb->cs_base == s->cs_base &&
++               tb->flags == s->flags &&
++               tb_cflags(tb) == s->cflags)) {
+         goto hit;
+     }
+ 
+-    tb = tb_htable_lookup(cpu, s);
++    tb = tb_htable_lookup(cpu, *s);
+     if (tb == NULL) {
+         return NULL;
+     }
+ 
+-    jc->array[hash].pc = s.pc;
++    jc->array[hash].pc = s->pc;
+     qatomic_set(&jc->array[hash].tb, tb);
+ 
+ hit:
+@@ -261,7 +262,7 @@ hit:
+      * As long as tb is not NULL, the contents are consistent.  Therefore,
+      * the virtual PC has to match for non-CF_PCREL translations.
+      */
+-    assert((tb_cflags(tb) & CF_PCREL) || tb->pc == s.pc);
++    assert((tb_cflags(tb) & CF_PCREL) || tb->pc == s->pc);
+     return tb;
+ }
+ 
+@@ -395,7 +396,7 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+         cpu_loop_exit(cpu);
+     }
+ 
+-    tb = tb_lookup(cpu, s);
++    tb = tb_lookup(cpu, &s);
+     if (tb == NULL) {
+         return tcg_code_gen_epilogue;
+     }
+@@ -576,7 +577,7 @@ void cpu_exec_step_atomic(CPUState *cpu)
+          * Any breakpoint for this insn will have been recognized earlier.
+          */
+ 
+-        tb = tb_lookup(cpu, s);
++        tb = tb_lookup(cpu, &s);
+         if (tb == NULL) {
+             mmap_lock();
+             tb = tb_gen_code(cpu, s);
+@@ -971,7 +972,7 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
+                 break;
+             }
+ 
+-            tb = tb_lookup(cpu, s);
++            tb = tb_lookup(cpu, &s);
+             if (tb == NULL) {
+                 CPUJumpCache *jc;
+                 uint32_t h;
+-- 
+2.51.2
+
