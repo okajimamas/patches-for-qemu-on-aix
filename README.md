@@ -88,8 +88,8 @@ the GNU General Public License, version 2 or later, and so are the build scripts
 `util/getopt-aix.c` also carries the ISC and BSD 2-clause notices mentioned under Credits.
 QEMU as a whole is under version 2: see [LICENSE](LICENSE), which is QEMU's own copy of
 that licence. Patches 0006 and 0009 change files under the LGPL, version 2.1
-or later, see [COPYING.LIB](COPYING.LIB), and some of the other files are under the MIT licence.
-The libslirp patch changes `src/util.h`, which is under the MIT licence. SeaBIOS is under the
-LGPL, version 3; nothing of it is included here.
+or later, see [COPYING.LIB](COPYING.LIB). Some of the other files are under the MIT licence,
+and so is `src/util.h`, which the libslirp patch changes: see [COPYING.MIT](COPYING.MIT).
+SeaBIOS is under the LGPL, version 3; nothing of it is included here.
 
 If you pass on what you build, you must also offer the source, including these patches.
